@@ -22,8 +22,11 @@ mkdir -p "$OUT"
 # package.tgz: what DSM unpacks into /var/packages/ps5upload-fork/target
 cp -a "$HERE/pkg" "$WORK/pkg"
 sed -e "s#@IMAGE@#$IMAGE#g" -e "s#@VERSION@#$VERSION#g" \
-  "$HERE/pkg/compose/docker-compose.yml.in" > "$WORK/pkg/compose/docker-compose.yml"
-rm -f "$WORK/pkg/compose/docker-compose.yml.in"
+  "$HERE/pkg/compose/compose.yaml.in" > "$WORK/pkg/compose/compose.yaml"
+rm -f "$WORK/pkg/compose/compose.yaml.in"
+if grep -E '^\[' "$WORK/pkg/ps5upload-fork.sc" | grep -vqE '^\[[A-Za-z0-9.*-]+\]$'; then
+  echo "ps5upload-fork.sc: section names may hold only letters, digits, - * ." >&2; exit 1
+fi
 tar --owner=0 --group=0 -czf "$WORK/package.tgz" -C "$WORK/pkg" .
 
 # INFO with the version and the checksum of package.tgz
@@ -38,7 +41,7 @@ chmod 755 "$WORK"/scripts/*
 SPK="$OUT/PS5Upload-Fork-$VERSION-synology.spk"
 tar --owner=0 --group=0 --format=ustar -cf "$SPK" -C "$WORK" \
   INFO package.tgz scripts conf WIZARD_UIFILES PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG LICENSE
-cp "$WORK/pkg/compose/docker-compose.yml" "$OUT/docker-compose.yml"
+cp "$WORK/pkg/compose/compose.yaml" "$OUT/docker-compose.yml"
 
 echo "Built $SPK"
 tar -tvf "$SPK"
