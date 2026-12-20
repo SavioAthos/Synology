@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -30,13 +30,65 @@ const COOKIE: &str = "ps5uf_session";
 const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const DSM_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// A signed-in browser. Kept by the hash of its token (the token itself is only in the cookie),
+/// in memory and in `$HOME/.ps5upload/nas-sessions.json`, so a restart of the container does
+/// not sign everyone out. Each use pushes the end SESSION_TTL further (an active page stays in).
+#[derive(serde::Serialize, Deserialize, Clone)]
 struct Session {
     user: String,
-    expires: Instant,
+    /// Unix seconds.
+    expires: u64,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+    LazyLock::new(|| Mutex::new(load_sessions()));
+
+/// When the session file was last written (unix seconds), so a busy page writes it rarely.
+static SESSIONS_SAVED: Mutex<u64> = Mutex::new(0);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn token_hash(token: &str) -> String {
+    blake3::hash(token.as_bytes()).to_hex().to_string()
+}
+
+fn sessions_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/data".into());
+    std::path::Path::new(&home)
+        .join(".ps5upload")
+        .join("nas-sessions.json")
+}
+
+fn load_sessions() -> HashMap<String, Session> {
+    let now = now_secs();
+    std::fs::read_to_string(sessions_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<HashMap<String, Session>>(&t).ok())
+        .map(|m| m.into_iter().filter(|(_, s)| s.expires > now).collect())
+        .unwrap_or_default()
+}
+
+fn save_sessions(sessions: &HashMap<String, Session>) {
+    let path = sessions_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::to_vec(sessions).unwrap_or_default()).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, &path);
+    }
+    *SESSIONS_SAVED.lock().unwrap_or_else(|e| e.into_inner()) = now_secs();
+}
 
 /// `PS5UPLOAD_NAS_LOGIN=1`: the API needs a DSM administrator's sign-in.
 pub(crate) fn enabled() -> bool {
@@ -360,10 +412,28 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
 /// The signed-in administrator for these headers, if the session is still valid.
 pub(crate) fn session_user(headers: &HeaderMap) -> Option<String> {
     let token = cookie_token(headers)?;
+    let key = token_hash(&token);
     let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let now = Instant::now();
+    let now = now_secs();
+    let before = sessions.len();
     sessions.retain(|_, s| s.expires > now);
-    sessions.get(&token).map(|s| s.user.clone())
+    let mut dirty = sessions.len() != before;
+    let user = match sessions.get_mut(&key) {
+        Some(s) => {
+            s.expires = now + SESSION_TTL.as_secs();
+            Some(s.user.clone())
+        }
+        None => None,
+    };
+    // Write the pushed-back ends now and then, not on every request.
+    let saved = *SESSIONS_SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    if user.is_some() && now.saturating_sub(saved) > 10 * 60 {
+        dirty = true;
+    }
+    if dirty {
+        save_sessions(&sessions);
+    }
+    user
 }
 
 fn cookie_header(token: &str, max_age: u64) -> HeaderValue {
@@ -727,13 +797,17 @@ async fn login(Json(req): Json<LoginReq>) -> Response {
                 )
                     .into_response();
             };
-            SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                token.clone(),
-                Session {
-                    user: user.clone(),
-                    expires: Instant::now() + SESSION_TTL,
-                },
-            );
+            {
+                let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+                sessions.insert(
+                    token_hash(&token),
+                    Session {
+                        user: user.clone(),
+                        expires: now_secs() + SESSION_TTL.as_secs(),
+                    },
+                );
+                save_sessions(&sessions);
+            }
             crate::log_warn!("NAS sign-in: administrator {user} unlocked the app");
             let mut resp = Json(json!({"ok": true, "user": user})).into_response();
             resp.headers_mut().insert(
@@ -766,10 +840,9 @@ async fn login(Json(req): Json<LoginReq>) -> Response {
 
 async fn logout(headers: HeaderMap) -> Response {
     if let Some(token) = cookie_token(&headers) {
-        SESSIONS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&token);
+        let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.remove(&token_hash(&token));
+        save_sessions(&sessions);
     }
     let mut resp = Json(json!({"ok": true})).into_response();
     resp.headers_mut()
@@ -885,6 +958,11 @@ fn needs_session(path: &str) -> bool {
     if matches!(
         path,
         "/api/nas/status" | "/api/nas/login" | "/api/nas/logout"
+        // Play Together's public hub data, which the page asks for without cookies on purpose
+        // (read-only proxies: a code lookup, the open rooms, the hub's status). No NAS data.
+        | "/api/join/self/find"
+        | "/api/join/rooms"
+        | "/api/join/hub-status"
     ) {
         return false;
     }
@@ -895,6 +973,28 @@ fn needs_session(path: &str) -> bool {
 }
 
 /// The lock: inside the loopback guard, so it sees only peers that guard already let in.
+/// Says in the container log why a request was refused (once a minute per path), so a sign-out
+/// can be explained: no cookie (a request the page sent without it) or an unknown session.
+fn note_refusal(path: &str, peer: std::net::IpAddr, had_cookie: bool) {
+    static LAST: LazyLock<Mutex<HashMap<String, u64>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let now = now_secs();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.get(path).is_some_and(|t| now.saturating_sub(*t) < 60) {
+        return;
+    }
+    if last.len() > 512 {
+        last.clear();
+    }
+    last.insert(path.to_string(), now);
+    let why = if had_cookie {
+        "session unknown or expired"
+    } else {
+        "no session cookie"
+    };
+    crate::log_warn!("NAS lock: refused {path} from {peer}: {why}");
+}
+
 pub(crate) async fn gate(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
@@ -907,6 +1007,7 @@ pub(crate) async fn gate(
     if !needs_session(&path) || session_user(req.headers()).is_some() {
         return next.run(req).await;
     }
+    note_refusal(&path, peer.ip(), cookie_token(req.headers()).is_some());
     (
         StatusCode::UNAUTHORIZED,
         Json(json!({
@@ -961,6 +1062,7 @@ mod tests {
         assert!(needs_session("/api/local/list-dir"));
         assert!(needs_session("/mcp"));
         assert!(!needs_session("/api/nas/login"));
+        assert!(!needs_session("/api/join/rooms"));
         assert!(!needs_session("/pkg-host/abc/x.pkg"));
         assert!(!needs_session("/assets/index.js"));
         assert!(!needs_session("/"));

@@ -159,8 +159,18 @@ export const useNasLock = create<NasLockState>((set) => ({
   setLocked: (locked) => set({ locked }),
 }));
 
+/** A request came back "sign in first". One refused request is not proof the session ended (a
+ *  request sent without the cookie, a race with the sign-in): ask the engine before locking. */
+let checking: Promise<void> | null = null;
 function signalLocked() {
-  useNasLock.getState().setLocked(true);
+  if (checking) return;
+  checking = fetchNasStatus()
+    .then((s) => {
+      if (s.enabled && !s.unlocked) useNasLock.getState().setLocked(true);
+    })
+    .finally(() => {
+      checking = null;
+    });
 }
 
 /** Watches every engine call: a 401 "nas_login_required" brings the sign-in sheet back. */
