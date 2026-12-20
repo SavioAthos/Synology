@@ -26,9 +26,13 @@ mkdir -p "$OUT"
 
 # package.tgz: what DSM unpacks into /var/packages/ps5upload-fork/target
 cp -a "$HERE/pkg" "$WORK/pkg"
+# "universal": both processors' images travel together (merge-images.py) and the project has
+# one service per processor; only the one that fits the NAS runs.
+TEMPLATE="compose.yaml.in"
+if [ "$ARCH_LABEL" = "universal" ]; then TEMPLATE="compose-universal.yaml.in"; fi
 sed -e "s#@IMAGE@#$IMAGE#g" -e "s#@VERSION@#$VERSION#g" \
-  "$HERE/pkg/compose/compose.yaml.in" > "$WORK/pkg/compose/compose.yaml"
-rm -f "$WORK/pkg/compose/compose.yaml.in"
+  "$HERE/pkg/compose/$TEMPLATE" > "$WORK/pkg/compose/compose.yaml"
+rm -f "$WORK/pkg/compose/"*.yaml.in
 if grep -E '^\[' "$WORK/pkg/ps5upload-fork.sc" | grep -vqE '^\[[A-Za-z0-9.*-]+\]$'; then
   echo "ps5upload-fork.sc: section names may hold only letters, digits, - * ." >&2; exit 1
 fi

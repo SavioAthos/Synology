@@ -1,0 +1,52 @@
+# PS5Upload Fork by Savio — engine + web UI for Synology DSM (Container Manager)
+# UNIVERSAL: one service per processor. Only the one that matches the NAS runs; the other
+# stops at once ("exec format error") and is left stopped after a few tries.
+# Created by Savio™ · https://github.com/SavioAthos/Synology
+#
+# The whole NAS is visible read-only at /nas, so the app asks for the user name and
+# password of a DSM administrator before it opens (PS5UPLOAD_NAS_LOGIN). DSM checks
+# them; the password is never stored. Never expose port 19113/19114 to the internet.
+x-ps5upload: &ps5upload
+  restart: on-failure:5
+  # Host networking: Stream & Install needs the PS5 to connect back to the NAS.
+  network_mode: host
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+  # Root inside the container so Synology share ACLs don't block reading games.
+  # The NAS is mounted read-only below.
+  user: "0:0"
+  environment:
+    # Who may open the web UI (private LAN ranges). Tighten to e.g. 192.168.1.0/24.
+    PS5UPLOAD_ALLOW_IP: "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
+    # Finder: every volume of the NAS (volume1, volume2, USB and eSATA disks) under /nas.
+    PS5UPLOAD_NAS_ROOT: "/nas"
+    # Sign-in with a DSM administrator account before the app opens (1 = on).
+    PS5UPLOAD_NAS_LOGIN: "1"
+    # DSM's web address on the NAS itself. Change the port if you changed DSM's HTTP port.
+    PS5UPLOAD_DSM_URL: "http://127.0.0.1:5000"
+    # Optional: addresses that never need the sign-in, e.g. the PS5 (comma separated).
+    # PS5UPLOAD_NAS_LOGIN_EXEMPT: "192.168.1.50"
+    TZ: "Europe/Rome"
+    # Optional: your PS5's IP, so the first browser finds it already listed.
+    # PS5_ADDR: "192.168.1.50"
+  volumes:
+    - ps5upload-fork-data:/data
+    # The NAS, read-only: the Finder shows /nas/volume1, /nas/volume2, /nas/volumeUSB1…
+    # A USB disk plugged in later appears after the package is restarted.
+    - /:/nas:ro
+
+services:
+  ps5upload-amd64:
+    <<: *ps5upload
+    image: @IMAGE@:@VERSION@-amd64
+    container_name: ps5upload-fork-intel-amd
+  ps5upload-arm64:
+    <<: *ps5upload
+    image: @IMAGE@:@VERSION@-arm64
+    container_name: ps5upload-fork-arm64
+
+volumes:
+  ps5upload-fork-data:
