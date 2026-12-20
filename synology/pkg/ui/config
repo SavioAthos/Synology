@@ -1,0 +1,16 @@
+{
+    ".url": {
+        "com.savio.ps5uploadfork": {
+            "type": "url",
+            "title": "PS5Upload Fork",
+            "desc": "PS5Upload Fork by Savio - Created by Savio™",
+            "icon": "images/ps5upload_{0}.png",
+            "protocol": "http",
+            "port": "19113",
+            "url": "/",
+            "allUsers": true,
+            "grantPrivilege": "all",
+            "advanceGrantPrivilege": true
+        }
+    }
+}

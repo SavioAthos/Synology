@@ -1,0 +1,18 @@
+{
+    "docker-project": {
+        "projects": [
+            {
+                "name": "ps5upload-fork",
+                "path": "compose",
+                "build_params": {
+                    "force_pull": true,
+                    "force_recreate": true,
+                    "build": false
+                }
+            }
+        ]
+    },
+    "port-config": {
+        "protocol-file": "ps5upload-fork.sc"
+    }
+}

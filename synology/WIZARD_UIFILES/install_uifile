@@ -1,0 +1,10 @@
+[
+  {
+    "step_title": "PS5Upload Fork by Savio",
+    "items": [
+      {
+        "desc": "This package runs <b>PS5Upload Fork by Savio</b> in Container Manager with host networking. The image is downloaded on install, so the NAS needs internet access.<br><br>After install open <b>http://&lt;NAS-IP&gt;:19113</b>, enter your PS5's address on the Connection screen and press Check.<br><br>Your games: the whole <b>/volume1</b> is visible read-only in the file picker.<br><br><b>Warning:</b> the app has no password. Any device on your LAN can control the PS5. Never forward ports 19113/19114 on your router.<br><br>Free app. Like it? <a href=\"https://www.paypal.me/saviopatruno\" target=\"_blank\">Donate with PayPal</a><br><i>Created by Savio™</i>"
+      }
+    ]
+  }
+]

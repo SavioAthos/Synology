@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+
+import { aboveDecryptLimit, canDumpToComputer, dumpDrives, firstLocalRoot, isDumpable } from "./DumpThisGame";
+import { dumpErrorKey } from "../../state/appDump";
+
+describe("dumping from the game page", () => {
+  it("offers USB and extended storage before the internal drive, and nothing else", () => {
+    const v = (path: string, total_bytes = 1) =>
+      ({ path, total_bytes, free_bytes: 1, fs_type: "exfatfs" }) as Parameters<
+        typeof dumpDrives
+      >[0][number];
+    expect(
+      dumpDrives([
+        v("/data"),
+        v("/mnt/ext0"),
+        v("/system"),
+        v("/mnt/usb1"),
+        v("/mnt/usb0", 0),
+      ]).map((d) => d.path),
+    ).toEqual(["/mnt/usb1", "/mnt/ext0", "/data"]);
+  });
+
+  it("dumps games, not system apps", () => {
+    expect(isDumpable({ system: false })).toBe(true);
+    expect(isDumpable({ system: true })).toBe(false);
+  });
+
+  it("knows the firmware the helper no longer decrypts on", () => {
+    expect(aboveDecryptLimit("13.60")).toBe(false);
+    expect(aboveDecryptLimit("9.60")).toBe(false);
+    expect(aboveDecryptLimit("13.70")).toBe(true);
+    expect(aboveDecryptLimit("14.00")).toBe(true);
+    expect(aboveDecryptLimit(null)).toBe(false);
+  });
+
+  // #1263
+  it("dumps PS5 games to the computer, PS4 ones only on the PS5", () => {
+    expect(canDumpToComputer("PPSA01234")).toBe(true);
+    expect(canDumpToComputer("cusa00900")).toBe(false);
+  });
+
+  it("starts a dump to the computer in its first Collection folder there", () => {
+    expect(firstLocalRoot(["remote://nas-1/games", "/Users/a/Games", "/Volumes/b"])).toBe("/Users/a/Games");
+    expect(firstLocalRoot(["remote://nas-1/games"])).toBe("");
+    expect(firstLocalRoot([])).toBe("");
+  });
+
+  it("says what to do when the PS5's helper is too old or the game is a PS4 one", () => {
+    expect(dumpErrorKey("dump_helper_too_old: x").key).toBe("dump_err_helper_old");
+    expect(dumpErrorKey("dump_lite_ps5_only").key).toBe("dump_err_ps5_only");
+    expect(dumpErrorKey("dump_exists: /x is already there").key).toBe("dump_err_exists");
+    expect(dumpErrorKey("dump_no_space: the game needs").key).toBe("dump_err_space");
+  });
+});

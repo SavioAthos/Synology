@@ -1,0 +1,10 @@
+#!/bin/sh
+# Container lifecycle is handled by the DSM "docker-project" worker
+# (Container Manager). This script only tracks the package state.
+STATE="${SYNOPKG_PKGVAR:-/var/packages/ps5upload-fork/var}/running"
+case "$1" in
+    start)  touch "$STATE"; exit 0 ;;
+    stop)   rm -f "$STATE"; exit 0 ;;
+    status) [ -f "$STATE" ] && exit 0 || exit 3 ;;
+    *)      exit 1 ;;
+esac

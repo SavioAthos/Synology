@@ -1,0 +1,66 @@
+# PS5Upload Fork by Savio: on every v* tag, builds the Synology package (.spk) and publishes the
+# GitHub release with the .spk, the docker-compose.yml and latest.json (read by the engine's
+# update check). The Docker images themselves are built by docker-engine.yml.
+# Created by Savio(TM).
+name: Synology release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to package (e.g. v13.1.44). Must already exist."
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  spk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Version from tag
+        id: v
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          case "$TAG" in v[0-9]*) ;; *) echo "::error::not a version tag: $TAG"; exit 1 ;; esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Build the .spk
+        run: |
+          bash synology/build-spk.sh "${{ steps.v.outputs.version }}" \
+            "ghcr.io/${{ steps.v.outputs.owner }}/ps5upload-fork-webui" "${{ github.run_number }}"
+
+      - name: latest.json for the update check
+        run: |
+          printf '{"version":"%s","notes":"PS5Upload Fork by Savio %s"}\n' \
+            "${{ steps.v.outputs.version }}" "${{ steps.v.outputs.version }}" > dist/latest.json
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          NOTES="PS5Upload Fork by Savio $VERSION per Synology DSM 7.2.1 o successivo.
+
+          Installa **PS5Upload-Fork-$VERSION-synology.spk** da Centro pacchetti → Installazione manuale (serve Container Manager), poi apri http://IP-del-NAS:19113.
+
+          Immagine Docker: ghcr.io/${{ steps.v.outputs.owner }}/ps5upload-fork-webui:$VERSION (amd64, arm64).
+
+          Ti piace l'app? [Dona con PayPal](https://www.paypal.me/saviopatruno)
+
+          Created by Savio™"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "PS5Upload Fork by Savio $VERSION" --notes "$NOTES" --latest
+          fi

@@ -1,0 +1,34 @@
+# PS5Upload Fork by Savio — engine + web UI for Synology DSM (Container Manager)
+# Created by Savio™ · https://github.com/SavioAthos/Synology
+#
+# The engine has NO password: anyone in PS5UPLOAD_ALLOW_IP can read, write and
+# delete on the PS5. Never expose port 19113/19114 to the internet.
+services:
+  ps5upload:
+    image: @IMAGE@:@VERSION@
+    container_name: ps5upload-fork
+    restart: unless-stopped
+    # Host networking: Stream & Install needs the PS5 to connect back to the NAS.
+    network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    # Root inside the container so Synology share ACLs don't block reading games.
+    # The NAS volume is mounted read-only below.
+    user: "0:0"
+    environment:
+      # Who may open the web UI (private LAN ranges). Tighten to e.g. 192.168.1.0/24.
+      PS5UPLOAD_ALLOW_IP: "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
+      # Folders the file picker can browse (comma separated).
+      PS5UPLOAD_BROWSE_ROOTS: "/volume1"
+      TZ: "Europe/Rome"
+      # Optional: your PS5's IP, so the first browser finds it already listed.
+      # PS5_ADDR: "192.168.1.50"
+    volumes:
+      - ps5upload-fork-data:/data
+      - /volume1:/volume1:ro
+
+volumes:
+  ps5upload-fork-data:
