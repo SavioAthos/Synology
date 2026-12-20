@@ -12,6 +12,8 @@ Invia giochi, app e homebrew alla tua PS5 da qualsiasi browser della rete di cas
 
 ## Funzioni
 - Interfaccia web con il tema di MacTweaks: pannelli grafite, selezione ambra, levette metalliche con LED di stato
+- **Finder NAS**, come il Finder del Mac: tutti i volumi del NAS (Volume 1, Volume 2, dischi USB ed eSATA) con spazio libero, cartelle, preferiti, avanti/indietro, vista a elenco o a icone, ricerca, pannello informazioni e pulsante **Invia alla PS5**
+- **Accesso da amministratore**: l'app si apre solo dopo nome utente e password di un amministratore di DSM (con la verifica in due passaggi, se attiva). DSM controlla le credenziali; la password non viene salvata
 - Invio di giochi, aggiornamenti, DLC, app e homebrew alla PS5 dal NAS, senza tenere acceso il computer
 - Libreria dei giochi installati, gestione file della console, payload e molto altro
 - Funziona da computer, telefono e tablet: basta il browser
@@ -26,11 +28,15 @@ Requisiti: DSM 7.2.1 o successivo, **Container Manager** installato, NAS con pro
 ## Installazione su Synology
 1. Centro pacchetti → **Installazione manuale** → scegli il file `.spk`. DSM avvisa che è un pacchetto di terze parti: conferma.
 2. L'installazione scarica l'immagine `ghcr.io/savioathos/ps5upload-fork-webui` (qualche minuto).
-3. Apri **http://IP-del-NAS:19113** (o l'icona *PS5Upload Fork* nel menu di DSM), inserisci l'IP della PS5 nella schermata Connessione e premi **Check**. Sulla PS5 deve essere attivo l'ELF loader (porta 9021).
+3. Apri **http://IP-del-NAS:19113** (o l'icona *PS5Upload Fork* nel menu di DSM) e accedi con **nome utente e password di un amministratore di DSM**.
+4. Inserisci l'IP della PS5 nella schermata Connessione e premi **Check**. Sulla PS5 deve essere attivo l'ELF loader (porta 9021).
+5. Apri **Finder NAS** nella barra laterale, scegli il volume, entra nelle cartelle, seleziona il gioco e premi **Invia alla PS5**.
 
-I giochi sul NAS: tutto `/volume1` è visibile in sola lettura nel selettore file.
+Il NAS è visibile all'app **in sola lettura**: l'app non può modificare né cancellare i tuoi file. Un disco USB collegato dopo l'avvio compare quando riavvii il pacchetto.
 
-**Attenzione:** l'app non ha password. Qualsiasi dispositivo della rete di casa può controllare la PS5: non aprire mai le porte 19113/19114 sul router.
+Se hai cambiato la porta HTTP di DSM (5000), modificala in `PS5UPLOAD_DSM_URL` nel file `docker-compose.yml`.
+
+**Attenzione:** non aprire mai le porte 19113/19114 sul router.
 
 ### Installazione manuale con Container Manager
 Se vuoi personalizzare cartelle, rete o IP della PS5, scarica `docker-compose.yml` dalla stessa pagina, modificalo e crealo in Container Manager → **Progetto** → **Crea**.

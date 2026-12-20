@@ -197,6 +197,7 @@ const BRAND_OVERRIDES: Record<string, Record<string, string>> = {
     about_credits_text: "Based on PS5Upload by phantomptr, released under the GPL-3.0 licence. Theme, changes and Synology package by Savio Patruno.",
     about_support_scene: "",
     created_by: "Created by",
+    nav_nas_finder: "NAS Finder",
     br_issue_link_placeholder: "https://github.com/SavioAthos/Synology/issues/…",
   },
   it: {
@@ -208,6 +209,7 @@ const BRAND_OVERRIDES: Record<string, Record<string, string>> = {
     about_credits_text: "Basato su PS5Upload di phantomptr, distribuito con licenza GPL-3.0. Tema, modifiche e pacchetto Synology di Savio Patruno.",
     about_support_scene: "",
     created_by: "Creato da",
+    nav_nas_finder: "Finder NAS",
     br_issue_link_placeholder: "https://github.com/SavioAthos/Synology/issues/…",
   },
 };

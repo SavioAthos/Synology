@@ -73,6 +73,7 @@ const HelpScreen = lazyWithReload(() => import("./screens/Help"));
 const ActivityLogsScreen = lazyWithReload(() => import("./screens/ActivityLogs"));
 const BugReportScreen = lazyWithReload(() => import("./screens/BugReport"));
 const ThanksScreen = lazyWithReload(() => import("./screens/Thanks"));
+const NasFinderScreen = lazyWithReload(() => import("./screens/NasFinder"));
 const McpApiScreen = lazyWithReload(() => import("./screens/McpApi"));
 const TvHomeScreen = lazyWithReload(() => import("./screens/Tv"));
 
@@ -606,6 +607,14 @@ function AppRoutes({ location }: { location: Location }) {
           element={
             <Suspense fallback={<ScreenLoader />}>
               <McpApiScreen />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/nas"
+          element={
+            <Suspense fallback={<ScreenLoader />}>
+              <NasFinderScreen />
             </Suspense>
           }
         />

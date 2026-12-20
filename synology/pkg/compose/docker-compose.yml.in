@@ -1,8 +1,9 @@
 # PS5Upload Fork by Savio — engine + web UI for Synology DSM (Container Manager)
 # Created by Savio™ · https://github.com/SavioAthos/Synology
 #
-# The engine has NO password: anyone in PS5UPLOAD_ALLOW_IP can read, write and
-# delete on the PS5. Never expose port 19113/19114 to the internet.
+# The whole NAS is visible read-only at /nas, so the app asks for the user name and
+# password of a DSM administrator before it opens (PS5UPLOAD_NAS_LOGIN). DSM checks
+# them; the password is never stored. Never expose port 19113/19114 to the internet.
 services:
   ps5upload:
     image: @IMAGE@:@VERSION@
@@ -16,19 +17,27 @@ services:
         max-size: 10m
         max-file: "3"
     # Root inside the container so Synology share ACLs don't block reading games.
-    # The NAS volume is mounted read-only below.
+    # The NAS is mounted read-only below.
     user: "0:0"
     environment:
       # Who may open the web UI (private LAN ranges). Tighten to e.g. 192.168.1.0/24.
       PS5UPLOAD_ALLOW_IP: "192.168.0.0/16,10.0.0.0/8,172.16.0.0/12"
-      # Folders the file picker can browse (comma separated).
-      PS5UPLOAD_BROWSE_ROOTS: "/volume1"
+      # Finder: every volume of the NAS (volume1, volume2, USB and eSATA disks) under /nas.
+      PS5UPLOAD_NAS_ROOT: "/nas"
+      # Sign-in with a DSM administrator account before the app opens (1 = on).
+      PS5UPLOAD_NAS_LOGIN: "1"
+      # DSM's web address on the NAS itself. Change the port if you changed DSM's HTTP port.
+      PS5UPLOAD_DSM_URL: "http://127.0.0.1:5000"
+      # Optional: addresses that never need the sign-in, e.g. the PS5 (comma separated).
+      # PS5UPLOAD_NAS_LOGIN_EXEMPT: "192.168.1.50"
       TZ: "Europe/Rome"
       # Optional: your PS5's IP, so the first browser finds it already listed.
       # PS5_ADDR: "192.168.1.50"
     volumes:
       - ps5upload-fork-data:/data
-      - /volume1:/volume1:ro
+      # The NAS, read-only: the Finder shows /nas/volume1, /nas/volume2, /nas/volumeUSB1…
+      # A USB disk plugged in later appears after the package is restarted.
+      - /:/nas:ro
 
 volumes:
   ps5upload-fork-data:

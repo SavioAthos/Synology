@@ -1,0 +1,543 @@
+//! PS5Upload Fork by Savio: access to the Synology NAS. Created by Savio(TM).
+//!
+//! The Synology package mounts the NAS read-only (`/` of the host at `PS5UPLOAD_NAS_ROOT`, by
+//! default `/nas`) so the app can reach every volume (`/nas/volume1`, `/nas/volume2`, USB disks…).
+//! Because that is the whole NAS, `PS5UPLOAD_NAS_LOGIN=1` locks the API: a browser on the LAN must
+//! first sign in with the user name and password of a DSM **administrator**. The engine checks
+//! them against DSM itself (`PS5UPLOAD_DSM_URL`, by default `http://127.0.0.1:5000`, the NAS's own
+//! web API: the container uses host networking) and never stores the password: it keeps only a
+//! random session token, in memory, sent back as an HttpOnly cookie.
+//!
+//! What stays open without a session: requests from the NAS itself (loopback), the paths the
+//! console and invited friends use, which check their own tokens (`crate::off_loopback_public_path`),
+//! the web pages and their files (they hold no data), and the sign-in endpoints below.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, Request};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const COOKIE: &str = "ps5uf_session";
+const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+const DSM_TIMEOUT: Duration = Duration::from_secs(15);
+const DSM_SESSION_NAME: &str = "PS5UploadFork";
+
+struct Session {
+    user: String,
+    expires: Instant,
+}
+
+static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// `PS5UPLOAD_NAS_LOGIN=1`: the API needs a DSM administrator's sign-in.
+pub(crate) fn enabled() -> bool {
+    std::env::var("PS5UPLOAD_NAS_LOGIN")
+        .map(|v| {
+            let v = v.trim();
+            v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+        })
+        .unwrap_or(false)
+}
+
+fn dsm_url() -> String {
+    std::env::var("PS5UPLOAD_DSM_URL")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:5000".to_string())
+}
+
+/// Where the NAS is mounted in the container (`PS5UPLOAD_NAS_ROOT`), when it is a folder.
+pub(crate) fn nas_root() -> Option<String> {
+    let root = std::env::var("PS5UPLOAD_NAS_ROOT").ok()?;
+    let root = root.trim().trim_end_matches('/').to_string();
+    if root.is_empty() || !std::path::Path::new(&root).is_dir() {
+        return None;
+    }
+    Some(root)
+}
+
+/// IPs that never need the sign-in (`PS5UPLOAD_NAS_LOGIN_EXEMPT`, comma separated), e.g. the PS5.
+fn exempt(peer: std::net::IpAddr) -> bool {
+    std::env::var("PS5UPLOAD_NAS_LOGIN_EXEMPT")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| s.trim().parse::<std::net::IpAddr>().ok())
+        .any(|ip| ip == peer)
+}
+
+// ─── Volumes ─────────────────────────────────────────────────────────────────
+
+/// One storage place of the NAS: a volume (`volume1`), or a USB / eSATA disk's share.
+#[derive(serde::Serialize, Clone)]
+pub(crate) struct NasVolume {
+    /// Folder name on the NAS (`volume1`, `usbshare1`).
+    pub name: String,
+    /// What the Finder shows (`Volume 1`, `USB 1`).
+    pub label: String,
+    /// Path in the container, as the rest of the API takes it.
+    pub path: String,
+    /// "volume", "usb" or "esata".
+    pub kind: String,
+    pub free_bytes: Option<u64>,
+}
+
+fn number_after(name: &str, prefix: &str) -> Option<u32> {
+    name.strip_prefix(prefix)
+        .filter(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|rest| rest.parse().ok())
+}
+
+/// The NAS's volumes, in order: `volumeN`, then the shares of USB and eSATA disks
+/// (`volumeUSB1/usbshare`, `volumeSATA1/satashare`…).
+pub(crate) fn volumes() -> Vec<NasVolume> {
+    let Some(root) = nas_root() else {
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+
+    let mut out = Vec::new();
+    let mut plain: Vec<(u32, String)> = names
+        .iter()
+        .filter_map(|n| number_after(n, "volume").map(|k| (k, n.clone())))
+        .collect();
+    plain.sort();
+    for (k, n) in plain {
+        let path = format!("{root}/{n}");
+        out.push(NasVolume {
+            label: format!("Volume {k}"),
+            free_bytes: ps5upload_fpkg::build::free_bytes(std::path::Path::new(&path)),
+            name: n,
+            path,
+            kind: "volume".into(),
+        });
+    }
+    for (prefix, kind, label) in [
+        ("volumeUSB", "usb", "USB"),
+        ("volumeSATA", "esata", "eSATA"),
+    ] {
+        let mut disks: Vec<(u32, String)> = names
+            .iter()
+            .filter_map(|n| number_after(n, prefix).map(|k| (k, n.clone())))
+            .collect();
+        disks.sort();
+        for (k, n) in disks {
+            let disk = format!("{root}/{n}");
+            let Ok(shares) = std::fs::read_dir(&disk) else {
+                continue;
+            };
+            let mut shares: Vec<String> = shares
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|s| !s.starts_with('@') && !s.starts_with('.'))
+                .collect();
+            shares.sort();
+            let many = shares.len() > 1;
+            for (i, s) in shares.into_iter().enumerate() {
+                let path = format!("{disk}/{s}");
+                out.push(NasVolume {
+                    label: if many {
+                        format!("{label} {k}-{}", i + 1)
+                    } else {
+                        format!("{label} {k}")
+                    },
+                    free_bytes: ps5upload_fpkg::build::free_bytes(std::path::Path::new(&path)),
+                    name: s,
+                    path,
+                    kind: kind.into(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The volumes' paths, for the in-app pickers' roots (`local_fs::storage_roots`).
+pub(crate) fn volume_paths() -> Vec<String> {
+    volumes().into_iter().map(|v| v.path).collect()
+}
+
+// ─── Sessions ────────────────────────────────────────────────────────────────
+
+fn new_token() -> Option<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).ok()?;
+    Some(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(k, _)| k.trim() == COOKIE)
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// The signed-in administrator for these headers, if the session is still valid.
+pub(crate) fn session_user(headers: &HeaderMap) -> Option<String> {
+    let token = cookie_token(headers)?;
+    let mut sessions = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    sessions.retain(|_, s| s.expires > now);
+    sessions.get(&token).map(|s| s.user.clone())
+}
+
+fn cookie_header(token: &str, max_age: u64) -> HeaderValue {
+    HeaderValue::from_str(&format!(
+        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("ps5uf_session=; Path=/; Max-Age=0"))
+}
+
+// ─── DSM sign-in ─────────────────────────────────────────────────────────────
+
+/// Why DSM refused, in words for the sign-in sheet (Italian first: the author's users).
+struct Refusal {
+    code: i64,
+    message: String,
+    otp_required: bool,
+}
+
+fn refusal(code: i64) -> Refusal {
+    let message = match code {
+        400 => "Nome utente o password errati. / Wrong user name or password.",
+        401 => "Questo account DSM è disattivato. / This DSM account is disabled.",
+        402 => "DSM nega l'accesso a questo account. / DSM denies access to this account.",
+        403 => {
+            "Serve il codice della verifica in due passaggi. / Enter your 2-step verification code."
+        }
+        404 => "Codice di verifica errato. / Wrong verification code.",
+        406 => {
+            "Questo account deve attivare la verifica in due passaggi in DSM. / Set up 2-step verification in DSM first."
+        }
+        407 => {
+            "DSM ha bloccato questo indirizzo dopo troppi tentativi. / DSM blocked this address after too many attempts."
+        }
+        408 | 409 | 410 => {
+            "La password è scaduta: cambiala in DSM. / The password has expired: change it in DSM."
+        }
+        -1 => {
+            "Questo account non è un amministratore del NAS. / This account is not a NAS administrator."
+        }
+        -2 => "Non riesco a contattare DSM sul NAS. / Can't reach DSM on the NAS.",
+        _ => "DSM ha rifiutato l'accesso. / DSM refused the sign-in.",
+    };
+    Refusal {
+        code,
+        message: message.to_string(),
+        otp_required: code == 403,
+    }
+}
+
+fn dsm_agent(url: &str) -> ureq::Agent {
+    // DSM on the NAS itself often answers https with its own self-signed certificate (or
+    // redirects http to it): verification is skipped only for the NAS's own loopback address.
+    let local = url.starts_with("http://127.0.0.1")
+        || url.starts_with("https://127.0.0.1")
+        || url.starts_with("http://localhost")
+        || url.starts_with("https://localhost");
+    ureq::Agent::config_builder()
+        .timeout_global(Some(DSM_TIMEOUT))
+        .http_status_as_error(false)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .disable_verification(local)
+                .build(),
+        )
+        .build()
+        .into()
+}
+
+fn read_json(
+    resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<Value, Refusal> {
+    let mut resp = resp.map_err(|_| refusal(-2))?;
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(4 << 20)
+        .read_to_string()
+        .map_err(|_| refusal(-2))?;
+    serde_json::from_str(&text).map_err(|_| refusal(-2))
+}
+
+/// True when `v` holds `user` as a `name` anywhere (the members list of a group).
+fn lists_user(v: &Value, user: &str) -> bool {
+    match v {
+        Value::Object(m) => {
+            m.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(user))
+                || m.values().any(|x| lists_user(x, user))
+        }
+        Value::Array(a) => a.iter().any(|x| lists_user(x, user)),
+        _ => false,
+    }
+}
+
+/// Signs in to DSM, checks that the account is in the `administrators` group, signs out.
+fn dsm_verify_admin(user: &str, password: &str, otp: Option<&str>) -> Result<(), Refusal> {
+    let base = dsm_url();
+    let entry = format!("{base}/webapi/entry.cgi");
+    let agent = dsm_agent(&base);
+
+    let mut form: Vec<(&str, &str)> = vec![
+        ("api", "SYNO.API.Auth"),
+        ("version", "6"),
+        ("method", "login"),
+        ("account", user),
+        ("passwd", password),
+        ("session", DSM_SESSION_NAME),
+        ("format", "sid"),
+    ];
+    if let Some(code) = otp.filter(|c| !c.trim().is_empty()) {
+        form.push(("otp_code", code.trim()));
+    }
+    let login = read_json(agent.post(&entry).send_form(form))?;
+    if login["success"].as_bool() != Some(true) {
+        return Err(refusal(login["error"]["code"].as_i64().unwrap_or(0)));
+    }
+    let sid = login["data"]["sid"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if sid.is_empty() {
+        return Err(refusal(0));
+    }
+
+    // Only an administrator may list the administrators group: success, with this user in it.
+    let members = read_json(
+        agent
+            .get(&entry)
+            .query("api", "SYNO.Core.Group.Member")
+            .query("version", "1")
+            .query("method", "list")
+            .query("group", "administrators")
+            .query("offset", "0")
+            .query("limit", "-1")
+            .query("_sid", &sid)
+            .call(),
+    );
+    let admin = match &members {
+        Ok(v) => v["success"].as_bool() == Some(true) && lists_user(&v["data"], user),
+        Err(_) => false,
+    };
+
+    let _ = agent
+        .get(&entry)
+        .query("api", "SYNO.API.Auth")
+        .query("version", "6")
+        .query("method", "logout")
+        .query("session", DSM_SESSION_NAME)
+        .query("_sid", &sid)
+        .call();
+
+    if admin { Ok(()) } else { Err(refusal(-1)) }
+}
+
+// ─── HTTP ────────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct LoginReq {
+    username: String,
+    password: String,
+    #[serde(default)]
+    otp_code: Option<String>,
+}
+
+async fn status(headers: HeaderMap) -> impl IntoResponse {
+    let user = session_user(&headers);
+    Json(json!({
+        "enabled": enabled(),
+        "unlocked": !enabled() || user.is_some(),
+        "user": user,
+        "nas": nas_root().is_some(),
+    }))
+}
+
+async fn login(Json(req): Json<LoginReq>) -> Response {
+    let user = req.username.trim().to_string();
+    if user.is_empty() || req.password.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "Inserisci nome utente e password. / Enter user name and password."})),
+        )
+            .into_response();
+    }
+    let (u, p, o) = (user.clone(), req.password, req.otp_code);
+    let verdict = tokio::task::spawn_blocking(move || dsm_verify_admin(&u, &p, o.as_deref()))
+        .await
+        .unwrap_or_else(|_| Err(refusal(-2)));
+    match verdict {
+        Ok(()) => {
+            let Some(token) = new_token() else {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"ok": false, "error": "random source unavailable"})),
+                )
+                    .into_response();
+            };
+            SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                token.clone(),
+                Session {
+                    user: user.clone(),
+                    expires: Instant::now() + SESSION_TTL,
+                },
+            );
+            crate::log_warn!("NAS sign-in: administrator {user} unlocked the app");
+            let mut resp = Json(json!({"ok": true, "user": user})).into_response();
+            resp.headers_mut().insert(
+                header::SET_COOKIE,
+                cookie_header(&token, SESSION_TTL.as_secs()),
+            );
+            resp
+        }
+        Err(r) => {
+            // Slow down guessing; DSM also blocks an address after repeated failures.
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let status = if r.code == -2 {
+                StatusCode::BAD_GATEWAY
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            (
+                status,
+                Json(json!({
+                    "ok": false,
+                    "error": r.message,
+                    "code": r.code,
+                    "otp_required": r.otp_required,
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn logout(headers: HeaderMap) -> Response {
+    if let Some(token) = cookie_token(&headers) {
+        SESSIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&token);
+    }
+    let mut resp = Json(json!({"ok": true})).into_response();
+    resp.headers_mut()
+        .insert(header::SET_COOKIE, cookie_header("", 0));
+    resp
+}
+
+async fn list_volumes() -> Response {
+    match tokio::task::spawn_blocking(volumes).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")).into_response(),
+    }
+}
+
+pub(crate) fn router() -> Router {
+    Router::new()
+        .route("/api/nas/status", get(status))
+        .route("/api/nas/login", post(login))
+        .route("/api/nas/logout", post(logout))
+        .route("/api/nas/volumes", get(list_volumes))
+}
+
+/// Paths that need a session when the sign-in is on: the API and the MCP endpoint.
+fn needs_session(path: &str) -> bool {
+    if matches!(
+        path,
+        "/api/nas/status" | "/api/nas/login" | "/api/nas/logout"
+    ) {
+        return false;
+    }
+    if crate::off_loopback_public_path(path) {
+        return false;
+    }
+    path.starts_with("/api/") || path == "/mcp" || path.starts_with("/mcp/")
+}
+
+/// The lock: inside the loopback guard, so it sees only peers that guard already let in.
+pub(crate) async fn gate(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if !enabled() || peer.ip().is_loopback() || exempt(peer.ip()) {
+        return next.run(req).await;
+    }
+    let path = crate::api_errors::request_path(&req);
+    if !needs_session(&path) || session_user(req.headers()).is_some() {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": "nas_login_required",
+            "message": "Accedi con un account amministratore del NAS. / Sign in with a NAS administrator account.",
+        })),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_user_in_a_members_list() {
+        let v =
+            json!({"offset":0,"total":2,"users":[{"name":"admin"},{"name":"Savio","uid":1026}]});
+        assert!(lists_user(&v, "savio"));
+        assert!(!lists_user(&v, "guest"));
+    }
+
+    #[test]
+    fn reads_the_session_cookie() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::COOKIE,
+            HeaderValue::from_static("a=1; ps5uf_session=abc ; b=2"),
+        );
+        assert_eq!(cookie_token(&h).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn volume_numbers() {
+        assert_eq!(number_after("volume12", "volume"), Some(12));
+        assert_eq!(number_after("volumeUSB1", "volume"), None);
+        assert_eq!(number_after("volumeUSB1", "volumeUSB"), Some(1));
+    }
+
+    #[test]
+    fn the_api_is_locked_but_pages_and_sign_in_are_not() {
+        assert!(needs_session("/api/local/list-dir"));
+        assert!(needs_session("/mcp"));
+        assert!(!needs_session("/api/nas/login"));
+        assert!(!needs_session("/pkg-host/abc/x.pkg"));
+        assert!(!needs_session("/assets/index.js"));
+        assert!(!needs_session("/"));
+    }
+}

@@ -3,6 +3,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import App from "./App";
+import { NasLoginGate } from "./components/NasLoginGate";
 import { RootErrorBoundary } from "./components";
 // Import the theme + lang stores before the first render so their
 // module-load side effects (setting <html data-theme> + <html lang dir>)
@@ -136,7 +137,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       {/* react-router 8 removed the react-router-dom package;
           imports come from react-router and react-router/dom. */}
       <BrowserRouter basename={pageBasePath() || "/"}>
-        <App />
+        <NasLoginGate>
+          <App />
+        </NasLoginGate>
       </BrowserRouter>
     </RootErrorBoundary>
   </React.StrictMode>

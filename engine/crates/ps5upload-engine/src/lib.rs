@@ -116,6 +116,7 @@ mod link_drops;
 mod link_lz4;
 mod local_access;
 mod local_fs;
+mod nas_access;
 mod log_dedup;
 mod log_levels;
 mod mcp;
@@ -997,6 +998,14 @@ pub(crate) fn allow_rules_contain(rules: &[AllowRule], peer: std::net::IpAddr) -
 /// Allow when the path is the PS5-facing `/pkg-host/*`, the peer is on
 /// loopback, or the peer matches one of the configured rules.
 fn loopback_allows(cfg: &LoopbackGuardConfig, peer: std::net::IpAddr, path: &str) -> bool {
+    off_loopback_public_path(path)
+        || peer.is_loopback()
+        || allow_rules_contain(&cfg.allowed_ips, peer)
+}
+
+/// The paths any LAN peer may reach: each checks its own token or serves only public data.
+/// Shared with the NAS sign-in lock (nas_access.rs), which leaves them open too.
+pub(crate) fn off_loopback_public_path(path: &str) -> bool {
     // `/app-icon/`: the Home Screen icons and manifests the pages below link (app_icon.rs).
     const OFF_LOOPBACK_ALLOWED: &[&str] = &["/pkg-host/", "/app-icon/"];
     OFF_LOOPBACK_ALLOWED.iter().any(|p| path.starts_with(p))
@@ -1034,8 +1043,6 @@ fn loopback_allows(cfg: &LoopbackGuardConfig, peer: std::net::IpAddr, path: &str
         || path == "/api/share/ws"
         // Thanks & Support (support_api.rs): public names and links for PS5Upload Play on the PS5.
         || path == "/api/support"
-        || peer.is_loopback()
-        || allow_rules_contain(&cfg.allowed_ips, peer)
 }
 
 /// Parse a comma-separated `PS5UPLOAD_ALLOW_IP` value into rules, trimming
@@ -15710,6 +15717,7 @@ fn build_app_and_mcp(
             remote_download::DownloadRegistry::default(),
         )))
         .merge(queue_api::router(queue.clone()))
+        .merge(nas_access::router())
         .merge(ops_router);
 
     // Queue items call this same API in-process, as the MCP server does.
@@ -15810,6 +15818,9 @@ fn build_app_and_mcp(
         // guard outermost, an off-loopback peer hitting any
         // non-`/pkg-host/*` route is rejected immediately, before
         // body-limit / handler.
+        // PS5Upload Fork by Savio: the NAS sign-in lock, inside the loopback guard (it sees only
+        // peers the guard let in) and outside everything else (nas_access.rs).
+        .layer(middleware::from_fn(nas_access::gate))
         .layer(middleware::from_fn_with_state(guard_cfg, loopback_guard))
         // Outside even the guards: their refusals are errors in the API's shape too. It also
         // works out the path without the prefix, which the guards above match on.

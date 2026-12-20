@@ -1811,3 +1811,245 @@ select option {
 :root:not([data-theme]) * {
   scrollbar-color: #3a3d46 transparent;
 }
+
+/* ══ PS5Upload Fork by Savio — NAS sign-in and Finder ══════════════════════════════════════ */
+
+.savio-lock-screen {
+  background:
+    radial-gradient(900px 480px at 50% -10%, rgb(255 184 51 / 0.1), transparent 65%),
+    #0f1217;
+  color: #f2f2f2;
+}
+.savio-lock-badge {
+  color: #14110a;
+  background: linear-gradient(180deg, #ffc95e, #e09410);
+  box-shadow: 0 8px 24px -8px rgb(255 184 51 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.45);
+}
+.savio-lock-mini {
+  color: #ffffff;
+  background: linear-gradient(180deg, #4d4d4d, #1c1c1c);
+  border: 1.5px solid #0f1217;
+}
+.savio-field {
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
+  border-radius: 9px;
+  color: var(--color-text);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.35);
+  outline: none;
+}
+.savio-field:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft), inset 0 1px 2px rgb(0 0 0 / 0.35);
+}
+.savio-amber-button {
+  color: #14110a;
+  background: linear-gradient(180deg, #ffc95e, #f2a516);
+  border: 1px solid rgb(0 0 0 / 0.35);
+  box-shadow: 0 4px 14px -6px rgb(255 184 51 / 0.7), inset 0 1px 0 rgb(255 255 255 / 0.45);
+}
+.savio-amber-button:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+.savio-shake {
+  animation: savio-shake 0.42s ease-in-out;
+}
+@keyframes savio-shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-9px); }
+  40%, 80% { transform: translateX(9px); }
+}
+:root[data-motion="reduced"] .savio-shake,
+:root[data-motion="none"] .savio-shake {
+  animation: none;
+}
+
+/* LEDs and the window's three dots. */
+.savio-led {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 30% 30%, #5a5a5a, #1f1f1f);
+  border: 1px solid rgb(0 0 0 / 0.6);
+}
+.savio-led-green {
+  background: radial-gradient(circle at 30% 30%, #f2fff6, #40eb73 60%);
+  box-shadow: 0 0 7px rgb(64 235 115 / 0.9);
+}
+.savio-led-red {
+  background: radial-gradient(circle at 30% 30%, #fff1f0, #ff4d47 60%);
+  box-shadow: 0 0 7px rgb(255 77 71 / 0.9);
+}
+.savio-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1px solid rgb(0 0 0 / 0.35);
+}
+.savio-dot-red { background: #ff5f57; }
+.savio-dot-amber { background: #febc2e; }
+.savio-dot-green { background: #28c840; }
+
+/* Finder window. */
+.savio-finder-side {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.035), rgb(255 255 255 / 0.015));
+  border-inline-end: 1px solid var(--color-border);
+}
+.savio-finder-heading {
+  padding: 0 0.5rem 0.35rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+.savio-finder-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2rem;
+  padding: 0 0.6rem;
+  border-radius: 9px;
+  font-size: 0.8125rem;
+  color: var(--color-text);
+}
+.savio-finder-row:hover {
+  background: var(--color-surface-2);
+}
+.savio-finder-row.is-active {
+  color: #14110a;
+  background: linear-gradient(180deg, #ffc95e, #f2a516);
+  box-shadow: 0 2px 10px -3px rgb(255 184 51 / 0.5);
+}
+.savio-finder-toolbar,
+.savio-pathbar,
+.savio-finder-status {
+  border-bottom: 1px solid var(--color-border);
+  background: rgb(255 255 255 / 0.02);
+}
+.savio-finder-status {
+  border-top: 1px solid var(--color-border);
+  border-bottom: 0;
+}
+.savio-tool {
+  display: inline-flex;
+  height: 2rem;
+  min-width: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--color-text);
+}
+.savio-tool:hover:not(:disabled) {
+  background: var(--color-surface-2);
+}
+.savio-tool:disabled {
+  opacity: 0.35;
+}
+.savio-tool.is-on {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+.savio-segment {
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+.savio-search {
+  height: 2rem;
+  padding: 0 0.6rem;
+  border-radius: 9px;
+  color: var(--color-muted);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+}
+.savio-search input {
+  width: 11rem;
+  background: transparent;
+  outline: none;
+  color: var(--color-text);
+  font-size: 0.8125rem;
+}
+.savio-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.4rem;
+  border-radius: 6px;
+  color: var(--color-muted);
+}
+.savio-crumb:hover {
+  color: var(--color-text);
+  background: var(--color-surface-2);
+}
+.savio-finder-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.45rem 0.75rem;
+  text-align: start;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: var(--color-muted);
+  background: var(--color-surface-raised);
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+  user-select: none;
+}
+.savio-finder-table td {
+  padding: 0.38rem 0.75rem;
+  max-width: 0;
+}
+.savio-finder-table td:first-child {
+  width: 55%;
+}
+.savio-finder-table tbody tr {
+  cursor: default;
+}
+.savio-finder-table tbody tr:nth-child(even) {
+  background: rgb(255 255 255 / 0.022);
+}
+.savio-finder-table tbody tr:hover {
+  background: var(--color-surface-2);
+}
+.savio-finder-table tbody tr.is-selected,
+.savio-icon-cell.is-selected {
+  background: var(--color-accent-soft);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
+.savio-icon-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.75rem 0.4rem;
+  border-radius: 12px;
+  color: var(--color-text);
+}
+.savio-icon-cell:hover {
+  background: var(--color-surface-2);
+}
+.savio-icon-cell.is-selected {
+  box-shadow: 0 0 0 1.5px var(--color-accent);
+}
+.savio-finder-info {
+  border-inline-start: 1px solid var(--color-border);
+  background: rgb(255 255 255 / 0.015);
+}
+.savio-info-icon {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+.savio-ico-folder { color: #ffb833; }
+.savio-ico-game { color: #40eb73; }
+.savio-ico-pkg { color: #4da3ff; }
+.savio-ico-archive { color: #c3a2ff; }
+.savio-ico-image { color: #ff8a65; }
+.savio-ico-picture { color: #ff7eb3; }
+.savio-ico-file { color: var(--color-muted); }

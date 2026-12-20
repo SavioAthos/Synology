@@ -130,6 +130,11 @@ fn invalid_browse_root_entries(raw: &str) -> Vec<String> {
 /// `$HOME/Downloads/fpkgs` and a package mount is typically read-only. So the
 /// browse root gets its own variable, like the other directory overrides.
 pub fn storage_roots() -> Vec<String> {
+    // PS5Upload Fork by Savio: on the Synology package the roots are the NAS's volumes.
+    let nas = crate::nas_access::volume_paths();
+    if !nas.is_empty() {
+        return nas;
+    }
     let raw = std::env::var("PS5UPLOAD_BROWSE_ROOTS").unwrap_or_default();
     if !raw.trim().is_empty() {
         let invalid = invalid_browse_root_entries(&raw);

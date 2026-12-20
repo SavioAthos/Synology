@@ -287,7 +287,15 @@ export const THANKS_NAV_ITEM: NavItem = {
 };
 
 /** Above every section, in this order; none can be hidden. */
-export const FIXED_NAV_ITEMS: readonly NavItem[] = [HOME_NAV_ITEM, PLAY_NAV_ITEM, ROOMS_NAV_ITEM, BUG_REPORT_NAV_ITEM, THANKS_NAV_ITEM];
+/** PS5Upload Fork by Savio: the NAS's volumes and folders, like the Finder on a Mac. */
+export const NAS_FINDER_NAV_ITEM: NavItem = {
+  to: "/nas",
+  key: "nav_nas_finder",
+  fallback: "Finder NAS",
+  icon: HardDrive,
+};
+
+export const FIXED_NAV_ITEMS: readonly NavItem[] = [HOME_NAV_ITEM, NAS_FINDER_NAV_ITEM, PLAY_NAV_ITEM, ROOMS_NAV_ITEM, BUG_REPORT_NAV_ITEM, THANKS_NAV_ITEM];
 
 /** Whether a screen is pinned (never hidden, never counted as hidden). */
 export function isFixedNav(to: string): boolean {

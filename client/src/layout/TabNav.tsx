@@ -53,7 +53,7 @@ const TAB_DEFS: TabDef[] = [
     icon: LayoutDashboard,
     to: "/home",
     sections: ["nav_section_connect", "nav_section_app"],
-    extra: ["/home", "/dashboard", "/first-run", "/bug-report", "/thanks"],
+    extra: ["/home", "/dashboard", "/first-run", "/bug-report", "/thanks", "/nas"],
   },
   {
     id: "games",
