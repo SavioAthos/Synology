@@ -740,6 +740,72 @@ jobs:
       - name: Inspect manifest
         run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
+  # ── PS5Upload Fork by Savio: the Synology packages with the image inside ────────
+  # One .spk per architecture, each carrying its image (`docker save`), so the NAS installs it
+  # without downloading anything. Written to the `download` branch (replaced on every run).
+  synology-packages:
+    needs: [resolve, merge-webui]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: read
+    env:
+      IMAGE: ${{ needs.resolve.outputs.image_webui }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the packages
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for pair in "amd64 x86_64" "arm64 arm64"; do
+            set -- $pair
+            docker pull --platform "linux/$1" "$IMAGE:$VERSION"
+            docker save "$IMAGE:$VERSION" | gzip -9 > "/tmp/image-$1.tar.gz"
+            docker image rm "$IMAGE:$VERSION"
+            bash synology/build-spk.sh "$VERSION" "$IMAGE" "${{ github.run_number }}" "/tmp/image-$1.tar.gz" "$2"
+            rm -f "/tmp/image-$1.tar.gz"
+          done
+          cp dist/*.spk dist/docker-compose.yml out/
+          ls -la out
+          for f in out/*.spk; do
+            if [ "$(stat -c %s "$f")" -ge 99000000 ]; then
+              echo "::error::$f is over GitHub's 100 MB file limit"; exit 1
+            fi
+          done
+
+      - name: Publish to the download branch
+        run: |
+          set -euo pipefail
+          cd out
+          cat > README.md <<EOF
+          # PS5Upload Fork by Savio $VERSION — pacchetti per Synology
+
+          - **PS5Upload-Fork-$VERSION-synology-x86_64.spk**: NAS con processore Intel o AMD
+          - **PS5Upload-Fork-$VERSION-synology-arm64.spk**: NAS con processore ARM a 64 bit
+
+          L'immagine è dentro il pacchetto: Centro pacchetti → Installazione manuale. Serve Container Manager.
+
+          Created by Savio™
+          EOF
+          git init -q -b download
+          git config user.name "github-actions[bot]"
+          git config user.email "41898699+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Pacchetti Synology $VERSION (build ${{ github.run_number }})"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" download
+
   # ── Promotion: a pre-release became a release → move :latest + :<major.minor> ─
   # Fires on `release: released` (promoting a pre-release by hand, or an
   # edit that clears the pre-release flag), never on the pre-release that
