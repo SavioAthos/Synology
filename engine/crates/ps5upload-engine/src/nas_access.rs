@@ -48,12 +48,174 @@ pub(crate) fn enabled() -> bool {
         .unwrap_or(false)
 }
 
-fn dsm_url() -> String {
+/// `PS5UPLOAD_DSM_URL`, when set.
+fn env_dsm_url() -> Option<String> {
     std::env::var("PS5UPLOAD_DSM_URL")
         .ok()
         .map(|v| v.trim().trim_end_matches('/').to_string())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:5000".to_string())
+}
+
+// ─── Where DSM is ────────────────────────────────────────────────────────────
+//
+// In order: the address saved in the app (Finder → DSM settings, administrators only), the one
+// given in the package's install wizard, PS5UPLOAD_DSM_URL, the ports DSM itself is set to
+// (/etc/synoinfo.conf on the NAS, read through the read-only mount), then DSM's defaults.
+
+/// DSM's address: host, port (None: the one DSM is set to) and http or https.
+#[derive(serde::Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub(crate) struct DsmConfig {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub https: bool,
+}
+
+const PACKAGE: &str = "ps5upload-fork";
+
+/// A file of the NAS, as the container sees it: `rel` is its path on the NAS (`etc/synoinfo.conf`).
+/// The NAS is mounted at `nas_root()`, where an absolute link (`/var/packages/x/var` →
+/// `/volume1/@appdata/x`) would point into the container: each link is followed under the mount.
+fn nas_path(rel: &str) -> Option<std::path::PathBuf> {
+    use std::collections::VecDeque;
+    let root = std::path::PathBuf::from(nas_root()?);
+    let mut cur = std::path::PathBuf::new();
+    let mut parts: VecDeque<String> = rel
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut hops = 0;
+    while let Some(part) = parts.pop_front() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            cur.pop();
+            continue;
+        }
+        let next = cur.join(&part);
+        let here = root.join(&next);
+        let meta = std::fs::symlink_metadata(&here).ok()?;
+        if meta.file_type().is_symlink() {
+            hops += 1;
+            if hops > 16 {
+                return None;
+            }
+            let target = std::fs::read_link(&here).ok()?;
+            let target = target.to_string_lossy().to_string();
+            if target.starts_with('/') {
+                cur = std::path::PathBuf::new();
+            }
+            let mut fresh: VecDeque<String> = target
+                .split('/')
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect();
+            fresh.extend(parts.drain(..));
+            parts = fresh;
+        } else {
+            cur = next;
+        }
+    }
+    Some(root.join(cur))
+}
+
+fn read_nas_file(rel: &str) -> Option<String> {
+    std::fs::read_to_string(nas_path(rel)?).ok()
+}
+
+/// The HTTP and HTTPS ports DSM is set to (Control Panel → Login Portal), from its own settings.
+pub(crate) fn dsm_ports() -> (Option<u16>, Option<u16>) {
+    let text = read_nas_file("etc/synoinfo.conf")
+        .or_else(|| read_nas_file("etc.defaults/synoinfo.conf"))
+        .unwrap_or_default();
+    let get = |key: &str| {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .and_then(|(_, v)| v.trim().trim_matches('"').parse::<u16>().ok())
+            .filter(|p| *p > 0)
+    };
+    (get("admin_port"), get("secure_admin_port"))
+}
+
+fn app_config_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/data".into());
+    std::path::Path::new(&home)
+        .join(".ps5upload")
+        .join("nas-dsm.json")
+}
+
+fn read_config(text: &str) -> Option<DsmConfig> {
+    let c: DsmConfig = serde_json::from_str(text).ok()?;
+    if c.host.trim().is_empty() && c.port.is_none() {
+        return None;
+    }
+    Some(c)
+}
+
+/// The address saved in the app.
+fn app_config() -> Option<DsmConfig> {
+    read_config(&std::fs::read_to_string(app_config_path()).ok()?)
+}
+
+/// The address given in the package's install wizard (scripts/postinst writes it).
+fn wizard_config() -> Option<DsmConfig> {
+    read_config(&read_nas_file(&format!(
+        "var/packages/{PACKAGE}/var/dsm.conf"
+    ))?)
+}
+
+fn config_url(c: &DsmConfig) -> String {
+    let host = if c.host.trim().is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        c.host.trim().to_string()
+    };
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    let (http, https) = dsm_ports();
+    let port = c.port.unwrap_or(if c.https {
+        https.unwrap_or(5001)
+    } else {
+        http.unwrap_or(5000)
+    });
+    format!("{}://{host}:{port}", if c.https { "https" } else { "http" })
+}
+
+/// Every address to try, in order, with where it comes from.
+pub(crate) fn dsm_candidates() -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    let mut push = |url: String, from: &'static str| {
+        if !out.iter().any(|(u, _)| *u == url) {
+            out.push((url, from));
+        }
+    };
+    if let Some(c) = app_config() {
+        push(config_url(&c), "app");
+    }
+    if let Some(c) = wizard_config() {
+        push(config_url(&c), "install");
+    }
+    if let Some(u) = env_dsm_url() {
+        push(u, "env");
+    }
+    let (http, https) = dsm_ports();
+    if let Some(p) = https {
+        push(format!("https://127.0.0.1:{p}"), "dsm");
+    }
+    if let Some(p) = http {
+        push(format!("http://127.0.0.1:{p}"), "dsm");
+    }
+    push("https://127.0.0.1:5001".into(), "default");
+    push("http://127.0.0.1:5000".into(), "default");
+    out
 }
 
 /// Where the NAS is mounted in the container (`PS5UPLOAD_NAS_ROOT`), when it is a folder.
@@ -258,10 +420,7 @@ fn refusal(code: i64) -> Refusal {
 fn dsm_agent(url: &str) -> ureq::Agent {
     // DSM on the NAS itself often answers https with its own self-signed certificate (or
     // redirects http to it): verification is skipped only for the NAS's own loopback address.
-    let local = url.starts_with("http://127.0.0.1")
-        || url.starts_with("https://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("https://localhost");
+    let local = lan_address(url);
     ureq::Agent::config_builder()
         .timeout_global(Some(DSM_TIMEOUT))
         .http_status_as_error(false)
@@ -273,6 +432,33 @@ fn dsm_agent(url: &str) -> ureq::Agent {
         )
         .build()
         .into()
+}
+
+/// True for an address on the NAS itself or the home network (DSM there has its own, self-signed
+/// certificate). A name on the internet keeps the normal certificate check.
+fn lan_address(url: &str) -> bool {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if let Some(b) = authority.strip_prefix('[') {
+        b.split(']').next().unwrap_or("")
+    } else {
+        authority
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(authority)
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Err(_) => false,
+    }
 }
 
 fn read_json(
@@ -305,13 +491,32 @@ fn lists_user(v: &Value, user: &str) -> bool {
 /// Where to reach DSM's web API on the NAS: the configured address, then DSM's HTTPS port on the
 /// NAS itself (an http address that DSM redirects to https, or a NAS that only answers https).
 fn dsm_bases() -> Vec<String> {
-    let mut out = vec![dsm_url()];
-    for extra in ["https://127.0.0.1:5001", "http://127.0.0.1:5000"] {
-        if !out.iter().any(|b| b == extra) {
-            out.push(extra.to_string());
-        }
-    }
-    out
+    dsm_candidates().into_iter().map(|(u, _)| u).collect()
+}
+
+/// True when `base` answers like DSM's web API (no sign-in needed for this query).
+fn dsm_answers(base: &str) -> bool {
+    // Any answer in DSM's shape (JSON with `success`, true or false) means DSM is there: the
+    // public SYNO.API.Info query first, then the sign-in CGI with no account.
+    let agent = dsm_agent(base);
+    let shaped =
+        |r| matches!(read_json(r), Ok(v) if v.get("success").is_some_and(|b| b.is_boolean()));
+    shaped(
+        agent
+            .get(&format!("{base}/webapi/query.cgi"))
+            .query("api", "SYNO.API.Info")
+            .query("version", "1")
+            .query("method", "query")
+            .query("query", "SYNO.API.Auth")
+            .call(),
+    ) || shaped(
+        agent
+            .get(&format!("{base}/webapi/auth.cgi"))
+            .query("api", "SYNO.API.Auth")
+            .query("version", "6")
+            .query("method", "login")
+            .call(),
+    )
 }
 
 /// One sign-in to DSM, as DSM's own web page does it (`auth.cgi`, session `webui`).
@@ -572,6 +777,93 @@ async fn logout(headers: HeaderMap) -> Response {
     resp
 }
 
+#[derive(Deserialize)]
+struct DsmSettingsReq {
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    https: bool,
+    /// Forget the address saved in the app (back to the install wizard's or the automatic one).
+    #[serde(default)]
+    reset: bool,
+}
+
+async fn dsm_settings_get() -> Response {
+    let out = tokio::task::spawn_blocking(|| {
+        let (http, https) = dsm_ports();
+        json!({
+            "app": app_config(),
+            "install": wizard_config(),
+            "detected": {"http": http, "https": https},
+            "candidates": dsm_candidates()
+                .into_iter()
+                .map(|(url, from)| json!({"url": url, "from": from}))
+                .collect::<Vec<_>>(),
+        })
+    })
+    .await
+    .unwrap_or_else(|e| json!({"error": e.to_string()}));
+    Json(out).into_response()
+}
+
+async fn dsm_settings_set(Json(req): Json<DsmSettingsReq>) -> Response {
+    let path = app_config_path();
+    if req.reset {
+        let _ = std::fs::remove_file(&path);
+        return Json(json!({"ok": true, "reset": true})).into_response();
+    }
+    let host = req.host.trim().to_string();
+    let valid_host = host.is_empty()
+        || (host.len() < 256
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')));
+    if !valid_host || req.port == Some(0) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "Indirizzo o porta non validi. / Invalid address or port."})),
+        )
+            .into_response();
+    }
+    let cfg = DsmConfig {
+        host,
+        port: req.port,
+        https: req.https,
+    };
+    let url = config_url(&cfg);
+    let probe = url.clone();
+    let answers = tokio::task::spawn_blocking(move || dsm_answers(&probe))
+        .await
+        .unwrap_or(false);
+    if !answers {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "ok": false,
+                "url": url,
+                "error": format!("DSM non risponde a {url}. Controlla indirizzo, porta e HTTPS. / DSM does not answer at {url}."),
+            })),
+        )
+            .into_response();
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::write(&path, serde_json::to_vec_pretty(&cfg).unwrap_or_default()) {
+        Ok(()) => {
+            crate::log_warn!("NAS sign-in: DSM address set in the app to {url}");
+            Json(json!({"ok": true, "url": url})).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
 async fn list_volumes() -> Response {
     match tokio::task::spawn_blocking(volumes).await {
         Ok(v) => Json(v).into_response(),
@@ -585,6 +877,7 @@ pub(crate) fn router() -> Router {
         .route("/api/nas/login", post(login))
         .route("/api/nas/logout", post(logout))
         .route("/api/nas/volumes", get(list_volumes))
+        .route("/api/nas/dsm", get(dsm_settings_get).post(dsm_settings_set))
 }
 
 /// Paths that need a session when the sign-in is on: the API and the MCP endpoint.
@@ -644,6 +937,16 @@ mod tests {
             HeaderValue::from_static("a=1; ps5uf_session=abc ; b=2"),
         );
         assert_eq!(cookie_token(&h).as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn lan_addresses_skip_the_certificate_check_only_at_home() {
+        assert!(lan_address("https://127.0.0.1:5001"));
+        assert!(lan_address("https://192.168.1.10:5051"));
+        assert!(lan_address("https://[fd00::1]:5001"));
+        assert!(lan_address("https://diskstation.local:5001"));
+        assert!(!lan_address("https://nas.example.com:5001"));
+        assert!(!lan_address("https://8.8.8.8"));
     }
 
     #[test]

@@ -1,2 +1,25 @@
 #!/bin/sh
+# PS5Upload Fork by Savio — after install: keep where DSM answers (install wizard), for the app's
+# DSM administrator sign-in. The app reads it through its read-only view of the NAS.
+# Created by Savio(TM).
+VAR="${SYNOPKG_PKGVAR:-/var/packages/${SYNOPKG_PKGNAME:-ps5upload-fork}/var}"
+
+if [ -n "${wizard_dsm_host}${wizard_dsm_port}" ]; then
+    # Only the characters an address and a port can have: nothing else reaches the file.
+    host=$(printf '%s' "${wizard_dsm_host:-127.0.0.1}" | tr -cd 'A-Za-z0-9.:[]-' | cut -c1-255)
+    [ -n "$host" ] || host="127.0.0.1"
+    port=$(printf '%s' "${wizard_dsm_port}" | tr -cd '0-9' | cut -c1-5)
+    if [ -n "$port" ] && [ "$port" -ge 1 ] 2>/dev/null && [ "$port" -le 65535 ]; then
+        port_json="$port"
+    else
+        port_json="null"
+    fi
+    case "${wizard_dsm_https}" in
+        true|TRUE|1|yes) https="true" ;;
+        *) https="false" ;;
+    esac
+    mkdir -p "$VAR" 2>/dev/null
+    printf '{"host":"%s","port":%s,"https":%s}\n' "$host" "$port_json" "$https" > "$VAR/dsm.conf"
+    chmod 644 "$VAR/dsm.conf" 2>/dev/null
+fi
 exit 0

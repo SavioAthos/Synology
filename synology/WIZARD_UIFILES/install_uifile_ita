@@ -6,5 +6,51 @@
         "desc": "Questo pacchetto avvia <b>PS5Upload Fork by Savio</b> in Container Manager con rete host. L'immagine viene scaricata durante l'installazione: il NAS deve essere connesso a internet.<br><br>Dopo l'installazione apri <b>http://&lt;IP-del-NAS&gt;:19113</b> e accedi con <b>nome utente e password di un amministratore di DSM</b>: DSM li controlla e la password non viene salvata.<br><br>Nel <b>Finder NAS</b> trovi tutti i volumi (Volume 1, Volume 2, dischi USB ed eSATA) con le loro cartelle, in sola lettura: scegli un gioco e premi <b>Invia alla PS5</b>.<br><br><b>Attenzione:</b> non aprire mai le porte 19113/19114 sul router.<br><br>App gratuita. Ti piace? <a href=\"https://www.paypal.me/saviopatruno\" target=\"_blank\">Dona con PayPal</a><br><i>Created by Savio™</i>"
       }
     ]
+  },
+  {
+    "step_title": "Accesso a DSM",
+    "items": [
+      {
+        "type": "textfield",
+        "desc": "L'app chiede le credenziali di un amministratore e le fa controllare a DSM. Indica dove risponde DSM: lascia <b>127.0.0.1</b> per questo NAS. Lascia vuota la porta per usare quella impostata in DSM (Pannello di controllo → Portale di accesso), anche se l'hai cambiata.",
+        "subitems": [
+          {
+            "key": "wizard_dsm_host",
+            "desc": "Indirizzo IP del NAS",
+            "defaultValue": "127.0.0.1",
+            "validator": {
+              "allowBlank": false,
+              "regex": {
+                "expr": "/^[A-Za-z0-9.:\\-\\[\\]]{1,255}$/",
+                "errorText": "Inserisci un indirizzo IP o un nome valido"
+              }
+            }
+          },
+          {
+            "key": "wizard_dsm_port",
+            "desc": "Porta di DSM (vuota = automatica)",
+            "defaultValue": "",
+            "validator": {
+              "allowBlank": true,
+              "regex": {
+                "expr": "/^([1-9][0-9]{0,4})?$/",
+                "errorText": "La porta è un numero da 1 a 65535"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "type": "multiselect",
+        "desc": "",
+        "subitems": [
+          {
+            "key": "wizard_dsm_https",
+            "desc": "Usa HTTPS per DSM",
+            "defaultValue": false
+          }
+        ]
+      }
+    ]
   }
 ]

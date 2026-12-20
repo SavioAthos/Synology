@@ -3,6 +3,8 @@
 import { create } from "zustand";
 
 import { getEngineUrl } from "../state/engine";
+import { remoteApi } from "../api/remote";
+import { isRemotePath, parseRemotePath, remotePath } from "./remotePath";
 
 export interface NasStatus {
   /** The engine asks for a DSM administrator before the API opens. */
@@ -90,7 +92,47 @@ export async function fetchVolumes(): Promise<NasVolume[]> {
   return (await r.json()) as NasVolume[];
 }
 
+// ─── DSM address (administrators only: the API is locked until sign-in) ───────
+
+export interface DsmConfig {
+  host: string;
+  port: number | null;
+  https: boolean;
+}
+
+export interface DsmSettings {
+  app: DsmConfig | null;
+  install: DsmConfig | null;
+  detected: { http: number | null; https: number | null };
+  candidates: { url: string; from: "app" | "install" | "env" | "dsm" | "default" }[];
+}
+
+export async function fetchDsmSettings(): Promise<DsmSettings> {
+  const r = await fetch(url("/api/nas/dsm"), { credentials: "include" });
+  if (r.status === 401) signalLocked();
+  if (!r.ok) throw new Error(await readError(r));
+  return (await r.json()) as DsmSettings;
+}
+
+export async function saveDsmSettings(
+  body: { host: string; port: number | null; https: boolean } | { reset: true },
+): Promise<{ ok: boolean; url?: string; error?: string }> {
+  const r = await fetch(url("/api/nas/dsm"), {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (r.status === 401) signalLocked();
+  try {
+    return (await r.json()) as { ok: boolean; url?: string; error?: string };
+  } catch {
+    return { ok: false, error: `HTTP ${r.status}` };
+  }
+}
+
 export async function listFolder(path: string): Promise<NasEntry[]> {
+  if (isRemotePath(path)) return listRemoteFolder(path);
   const r = await fetch(url(`/api/local/list-dir?path=${encodeURIComponent(path)}`), { credentials: "include" });
   if (r.status === 401) signalLocked();
   if (!r.ok) throw new Error(await readError(r));
@@ -153,4 +195,28 @@ export function formatBytes(n: number | null | undefined): string {
     i++;
   }
   return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
+/** A folder on another NAS (a saved SMB, SFTP, FTP, WebDAV or NFS server), every page of it. */
+async function listRemoteFolder(path: string): Promise<NasEntry[]> {
+  const parsed = parseRemotePath(path);
+  if (!parsed) return [];
+  const out: NasEntry[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page++) {
+    const r = await remoteApi.listDir(path, cursor);
+    for (const e of r.entries) {
+      const inner = `${parsed.path.replace(/\/+$/, "")}/${e.name}`;
+      out.push({
+        name: e.name,
+        path: remotePath(parsed.connectionId, inner),
+        is_dir: e.is_dir,
+        size: e.size,
+        mtime: e.mtime ?? 0,
+      });
+    }
+    if (!r.next_cursor) break;
+    cursor = r.next_cursor;
+  }
+  return out;
 }
