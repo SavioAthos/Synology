@@ -286,7 +286,7 @@ export default function NasFinderScreen() {
     setSort((s) => (s.by === by ? { by, asc: !s.asc } : { by, asc: by === "name" }));
 
   const fmtDate = (t: number) =>
-    t ? new Date(t * (t < 1e12 ? 1000 : 1)).toLocaleString(lang === "it" ? "it-IT" : undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
+    t ? new Date(t * (t < 1e12 ? 1000 : 1)).toLocaleString(lang === "it" ? "it-IT" : undefined, { dateStyle: "short", timeStyle: "short" }) : "—";
 
   return (
     <div className="savio-finder flex h-full min-h-[34rem] flex-col p-3 md:p-5" data-testid="nas-finder">
@@ -461,9 +461,9 @@ export default function NasFinderScreen() {
                   <thead>
                     <tr>
                       <th onClick={() => sortBy("name")}>{x.name}</th>
-                      <th className="hidden md:table-cell" onClick={() => sortBy("date")}>{x.date}</th>
+                      <th className="hidden lg:table-cell" onClick={() => sortBy("date")}>{x.date}</th>
                       <th className="text-end" onClick={() => sortBy("size")}>{x.size}</th>
-                      <th className="hidden lg:table-cell">{x.kind}</th>
+                      <th className="hidden 2xl:table-cell">{x.kind}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -480,9 +480,9 @@ export default function NasFinderScreen() {
                             <span className="truncate">{e.name}</span>
                           </span>
                         </td>
-                        <td className="hidden whitespace-nowrap text-[var(--color-muted)] md:table-cell">{fmtDate(e.mtime)}</td>
+                        <td className="hidden whitespace-nowrap text-[var(--color-muted)] lg:table-cell">{fmtDate(e.mtime)}</td>
                         <td className="whitespace-nowrap text-end tabular-nums text-[var(--color-muted)]">{e.is_dir ? "—" : formatBytes(e.size)}</td>
-                        <td className="hidden text-[var(--color-muted)] lg:table-cell">{kindOf(e, x)}</td>
+                        <td className="hidden text-[var(--color-muted)] 2xl:table-cell">{kindOf(e, x)}</td>
                       </tr>
                     ))}
                   </tbody>

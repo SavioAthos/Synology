@@ -2001,12 +2001,30 @@ select option {
   cursor: pointer;
   user-select: none;
 }
+.savio-finder-table {
+  table-layout: fixed;
+}
+.savio-finder-table th,
+.savio-finder-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .savio-finder-table td {
   padding: 0.38rem 0.75rem;
-  max-width: 0;
 }
-.savio-finder-table td:first-child {
-  width: 55%;
+/* Fixed columns, the name takes the rest. */
+.savio-finder-table th:nth-child(2),
+.savio-finder-table td:nth-child(2) {
+  width: 10rem;
+}
+.savio-finder-table th:nth-child(3),
+.savio-finder-table td:nth-child(3) {
+  width: 5.5rem;
+}
+.savio-finder-table th:nth-child(4),
+.savio-finder-table td:nth-child(4) {
+  width: 4.5rem;
 }
 .savio-finder-table tbody tr {
   cursor: default;
