@@ -194,11 +194,13 @@ jobs:
   # and the lowercased image names are computed once via the safe env pattern
   # instead of interpolating ${{ github.repository_owner }} into shell.
   resolve:
-    # A tag push, a dispatch with a tag, or a promotion: never a branch push, the schedule, or
-    # a smoke-check dispatch (the jobs that publish all need this one, so they are off too).
+    # A tag push, a dispatch with a tag, a promotion, or (PS5Upload Fork by Savio) a push to
+    # main: that publishes the images for the version in VERSION, so the Synology package can
+    # install without waiting for a release.
     if: >-
       github.event_name == 'release' ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -209,12 +211,36 @@ jobs:
       image: ${{ steps.t.outputs.image }}
       image_webui: ${{ steps.t.outputs.image_webui }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: VERSION
+          sparse-checkout-cone-mode: false
+
       - name: Validate tag + derive image names
         id: t
         env:
           INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
           OWNER: ${{ github.repository_owner }}
+          MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
+          if [ "$MAIN_PUSH" = "true" ]; then
+            # A push to main: the version comes from VERSION; the jobs build this very commit.
+            version="$(tr -d ' \n\r' < VERSION)"
+            if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::VERSION is not a version: '$version'"
+              exit 1
+            fi
+            owner_lc="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+            {
+              echo "tag=$GITHUB_SHA"
+              echo "version=$version"
+              echo "major_minor=${version%.*}"
+              echo "image=ghcr.io/${owner_lc}/ps5upload-fork-engine"
+              echo "image_webui=ghcr.io/${owner_lc}/ps5upload-fork-webui"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           raw_tag="$INPUT_TAG"
           if ! printf '%s' "$raw_tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+._A-Za-z0-9]*)?$'; then
             echo "::error::Refusing to proceed: '$raw_tag' is not a valid version tag"
