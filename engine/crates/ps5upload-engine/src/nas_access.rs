@@ -29,7 +29,6 @@ use serde_json::{Value, json};
 const COOKIE: &str = "ps5uf_session";
 const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const DSM_TIMEOUT: Duration = Duration::from_secs(15);
-const DSM_SESSION_NAME: &str = "PS5UploadFork";
 
 struct Session {
     user: String,
@@ -247,7 +246,11 @@ fn refusal(code: i64) -> Refusal {
     };
     Refusal {
         code,
-        message: message.to_string(),
+        message: if code > 0 {
+            format!("{message} (codice DSM {code})")
+        } else {
+            message.to_string()
+        },
         otp_required: code == 403,
     }
 }
@@ -262,6 +265,7 @@ fn dsm_agent(url: &str) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(DSM_TIMEOUT))
         .http_status_as_error(false)
+        .max_redirects(0)
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .disable_verification(local)
@@ -298,64 +302,182 @@ fn lists_user(v: &Value, user: &str) -> bool {
     }
 }
 
-/// Signs in to DSM, checks that the account is in the `administrators` group, signs out.
-fn dsm_verify_admin(user: &str, password: &str, otp: Option<&str>) -> Result<(), Refusal> {
-    let base = dsm_url();
+/// Where to reach DSM's web API on the NAS: the configured address, then DSM's HTTPS port on the
+/// NAS itself (an http address that DSM redirects to https, or a NAS that only answers https).
+fn dsm_bases() -> Vec<String> {
+    let mut out = vec![dsm_url()];
+    for extra in ["https://127.0.0.1:5001", "http://127.0.0.1:5000"] {
+        if !out.iter().any(|b| b == extra) {
+            out.push(extra.to_string());
+        }
+    }
+    out
+}
+
+/// One sign-in to DSM, as DSM's own web page does it (`auth.cgi`, session `webui`).
+/// `Err(code -2)`: this address did not answer like DSM (try the next one).
+fn dsm_login(
+    agent: &ureq::Agent,
+    base: &str,
+    user: &str,
+    password: &str,
+    otp: Option<&str>,
+) -> Result<(String, String), Refusal> {
+    let mut last = refusal(-2);
+    for cgi in ["auth.cgi", "entry.cgi"] {
+        let url = format!("{base}/webapi/{cgi}");
+        let mut form: Vec<(&str, &str)> = vec![
+            ("api", "SYNO.API.Auth"),
+            ("version", "6"),
+            ("method", "login"),
+            ("account", user),
+            ("passwd", password),
+            ("session", "webui"),
+            ("format", "sid"),
+            ("enable_syno_token", "yes"),
+        ];
+        if let Some(code) = otp.filter(|c| !c.trim().is_empty()) {
+            form.push(("otp_code", code.trim()));
+        }
+        let login = match read_json(agent.post(&url).send_form(form)) {
+            Ok(v) => v,
+            Err(r) => {
+                last = r;
+                continue;
+            }
+        };
+        if login["success"].as_bool() == Some(true) {
+            let sid = login["data"]["sid"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let token = login["data"]["synotoken"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if !sid.is_empty() {
+                return Ok((sid, token));
+            }
+            last = refusal(0);
+            continue;
+        }
+        let code = login["error"]["code"].as_i64().unwrap_or(0);
+        // 102/103/104: this CGI does not know the API or version; the other one may.
+        if matches!(code, 102..=104) {
+            last = refusal(code);
+            continue;
+        }
+        return Err(refusal(code));
+    }
+    Err(last)
+}
+
+/// True when the session belongs to a DSM administrator. Two checks, either is enough:
+/// the `administrators` group lists the user, or the session may list DSM's users (only an
+/// administrator may). Returns the DSM error codes seen, for the message when both fail.
+fn dsm_is_admin(
+    agent: &ureq::Agent,
+    base: &str,
+    sid: &str,
+    token: &str,
+    user: &str,
+) -> (bool, String) {
     let entry = format!("{base}/webapi/entry.cgi");
-    let agent = dsm_agent(&base);
+    let mut seen = Vec::new();
 
-    let mut form: Vec<(&str, &str)> = vec![
-        ("api", "SYNO.API.Auth"),
-        ("version", "6"),
-        ("method", "login"),
-        ("account", user),
-        ("passwd", password),
-        ("session", DSM_SESSION_NAME),
-        ("format", "sid"),
-    ];
-    if let Some(code) = otp.filter(|c| !c.trim().is_empty()) {
-        form.push(("otp_code", code.trim()));
-    }
-    let login = read_json(agent.post(&entry).send_form(form))?;
-    if login["success"].as_bool() != Some(true) {
-        return Err(refusal(login["error"]["code"].as_i64().unwrap_or(0)));
-    }
-    let sid = login["data"]["sid"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    if sid.is_empty() {
-        return Err(refusal(0));
-    }
-
-    // Only an administrator may list the administrators group: success, with this user in it.
     let members = read_json(
         agent
             .get(&entry)
+            .header("X-SYNO-TOKEN", token)
             .query("api", "SYNO.Core.Group.Member")
             .query("version", "1")
             .query("method", "list")
             .query("group", "administrators")
+            .query("ingroup", "true")
             .query("offset", "0")
             .query("limit", "-1")
-            .query("_sid", &sid)
+            .query("_sid", sid)
+            .query("SynoToken", token)
             .call(),
     );
-    let admin = match &members {
-        Ok(v) => v["success"].as_bool() == Some(true) && lists_user(&v["data"], user),
-        Err(_) => false,
-    };
+    match &members {
+        Ok(v) if v["success"].as_bool() == Some(true) => {
+            if lists_user(&v["data"], user) {
+                return (true, String::new());
+            }
+            seen.push("gruppo: utente non presente".to_string());
+        }
+        Ok(v) => seen.push(format!(
+            "gruppo {}",
+            v["error"]["code"].as_i64().unwrap_or(0)
+        )),
+        Err(_) => seen.push("gruppo: nessuna risposta".to_string()),
+    }
 
-    let _ = agent
-        .get(&entry)
-        .query("api", "SYNO.API.Auth")
-        .query("version", "6")
-        .query("method", "logout")
-        .query("session", DSM_SESSION_NAME)
-        .query("_sid", &sid)
-        .call();
+    let users = read_json(
+        agent
+            .get(&entry)
+            .header("X-SYNO-TOKEN", token)
+            .query("api", "SYNO.Core.User")
+            .query("version", "1")
+            .query("method", "list")
+            .query("offset", "0")
+            .query("limit", "1")
+            .query("_sid", sid)
+            .query("SynoToken", token)
+            .call(),
+    );
+    match &users {
+        Ok(v) if v["success"].as_bool() == Some(true) => return (true, String::new()),
+        Ok(v) => seen.push(format!(
+            "utenti {}",
+            v["error"]["code"].as_i64().unwrap_or(0)
+        )),
+        Err(_) => seen.push("utenti: nessuna risposta".to_string()),
+    }
+    (false, seen.join(", "))
+}
 
-    if admin { Ok(()) } else { Err(refusal(-1)) }
+/// Signs in to DSM, checks that the account is a DSM administrator, signs out.
+fn dsm_verify_admin(user: &str, password: &str, otp: Option<&str>) -> Result<(), Refusal> {
+    let mut last = refusal(-2);
+    for base in dsm_bases() {
+        let agent = dsm_agent(&base);
+        let (sid, token) = match dsm_login(&agent, &base, user, password, otp) {
+            Ok(v) => v,
+            // This address is not DSM (or not reachable): the next one.
+            Err(r) if r.code == -2 => {
+                crate::log_warn!("NAS sign-in: no DSM answer at {base}");
+                last = r;
+                continue;
+            }
+            Err(r) => {
+                crate::log_warn!("NAS sign-in: DSM at {base} refused {user}: code {}", r.code);
+                return Err(r);
+            }
+        };
+        let (admin, detail) = dsm_is_admin(&agent, &base, &sid, &token, user);
+        let _ = agent
+            .get(&format!("{base}/webapi/auth.cgi"))
+            .query("api", "SYNO.API.Auth")
+            .query("version", "6")
+            .query("method", "logout")
+            .query("session", "webui")
+            .query("_sid", &sid)
+            .call();
+        if admin {
+            return Ok(());
+        }
+        crate::log_warn!(
+            "NAS sign-in: {user} signed in to DSM at {base} but is not an administrator ({detail})"
+        );
+        let mut r = refusal(-1);
+        r.message = format!("{} (DSM: {detail})", r.message);
+        return Err(r);
+    }
+    let mut r = last;
+    r.message = format!("{} (provati: {})", r.message, dsm_bases().join(", "));
+    Err(r)
 }
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
